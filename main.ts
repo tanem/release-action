@@ -1,7 +1,7 @@
 /**
  * Label-driven release automation for tanem-owned repos.
  *
- * Node 24 runs this file directly by stripping types — there is no build step,
+ * Node runs this file directly by stripping types — there is no build step,
  * and only Node built-ins may be imported.
  */
 

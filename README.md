@@ -60,7 +60,7 @@ jobs:
 
 The `npm ci` and `npm test` steps are load-bearing: `npm publish` runs the
 package's own `prepublishOnly` build, and the tests gate the release. The
-action sets up its own Node 24 internally, so the version above is the one your
+action sets up its own Node internally, so the version above is the one your
 build and tests run on, not the one the release runs on.
 
 The `if:` guard is load-bearing too, and it is the one line here most likely to
@@ -303,8 +303,8 @@ disabled, so a broken change surfaces here before it reaches any consumer.
 
 ## Development
 
-Requires Node 24, which runs the TypeScript directly by stripping types. There
-is no build step and no runtime dependencies.
+Use the Node version in `.nvmrc`. It runs the TypeScript directly by stripping
+types. There is no build step and no runtime dependencies.
 
 ```sh
 npm ci

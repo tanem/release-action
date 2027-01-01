@@ -21,7 +21,7 @@ and it is smaller than the configuration Octokit would need.
 
 ## No build step
 
-Node 24 runs the `.ts` files directly by stripping types. Nothing is compiled,
+Node runs the `.ts` files directly by stripping types. Nothing is compiled,
 nothing is emitted, `action.yml` runs `run.ts` as it sits in the repo.
 
 Type-stripping erases; it never transforms. `tsconfig.json` sets
