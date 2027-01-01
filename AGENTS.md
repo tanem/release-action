@@ -42,7 +42,7 @@ that has never heard of GitHub. `tanem-scripts` tests hit the live API and
 needed a token, which is why `npm test` was never trustworthy there.
 
 New I/O gets an **injected seam**: a narrow function type, defaulted to the real
-implementation, that a test substitutes. Three exist, and they are the pattern
+implementation, that a test substitutes. Four exist, and they are the pattern
 to copy.
 
 - `FetchLike` in `github.ts` — every HTTP call. `fixtures.ts` builds a fake
@@ -50,11 +50,14 @@ to copy.
   is how the suite asserts a dry run issues nothing but GETs.
 - `Exec` in `workspace.ts` — every command the release runs in the checkout. The
   tests watch a full release, bump through publish, without running any of it.
+- `Read` in `workspace.ts` — the commands whose output is read: git, asked
+  which commit a split release has checked out and whether the repo tracks the
+  path its build fills.
 - `ghAuthToken` in `resolveToken` — the `gh auth token` shell-out, so the
   fallback chain can be tested on a machine with no `gh` binary installed.
 
-`run()` takes `env`, `fetch`, `exec` and `log` as parameters for the same
-reason.
+`run()` takes `env`, `fetch`, `exec`, `read`, `log` and `cwd` as parameters for
+the same reason.
 
 Logic that can be decided from data belongs in `main.ts`, which is pure and
 needs no seam at all.
@@ -63,6 +66,8 @@ needs no seam at all.
 
 `.github/workflows/ci.yml` runs typecheck, the test suite, `actionlint`, and a
 **smoke** job that runs the real action against this repo in dry-run mode.
+Two more, `smoke-build` and `smoke-built`, hand built files from one job to the
+next through a real artifact, as a split release does.
 
 The smoke job is the one worth understanding. The hermetic suite drives `run.ts`
 directly, so `action.yml` is invisible to it: a misspelled input name, a missing

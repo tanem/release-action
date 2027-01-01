@@ -1,14 +1,18 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
 import {
+  apiCommit,
   apiComparison,
   apiPull,
   apiTag,
+  commitUrl,
   compareUrl,
   noPulls,
   noTags,
+  notFound,
   page,
   PULLS_URL,
+  releaseByTagUrl,
   releaseCreated,
   releasedAs,
   RELEASES_URL,
@@ -16,7 +20,13 @@ import {
   stubFetch,
   TAGS_URL,
 } from './fixtures.ts'
-import { createRelease, fetchReleaseInputs, resolveToken } from './github.ts'
+import {
+  createRelease,
+  fetchCommit,
+  fetchReleaseInputs,
+  releaseExists,
+  resolveToken,
+} from './github.ts'
 
 describe('pagination', () => {
   test('walks `Link` headers to completion before filtering tags', async () => {
@@ -350,6 +360,74 @@ describe('the release it creates', () => {
     await assert.rejects(
       createRelease({ ...REPO, tag: 'v1.2.3', fetch, token: undefined }),
       /POST.*\/releases.*422.*already_exists/s,
+    )
+  })
+})
+
+describe('the commit a tag points at', () => {
+  test('is read as its parents and the files it changed', async () => {
+    const { fetch, calls } = stubFetch({
+      [commitUrl('sha-of-the-bump')]: apiCommit(
+        ['sha-of-the-checkout'],
+        ['package.json', 'package-lock.json'],
+      ),
+    })
+
+    const commit = await fetchCommit({
+      ...REPO,
+      sha: 'sha-of-the-bump',
+      fetch,
+      token: 'ghs_secret',
+    })
+
+    assert.deepEqual(commit, {
+      parents: ['sha-of-the-checkout'],
+      files: ['package.json', 'package-lock.json'],
+    })
+    assert.equal(calls[0]?.method, undefined)
+    assert.equal(calls[0]?.headers['authorization'], 'Bearer ghs_secret')
+  })
+
+  test('has no files when the commit changed none', async () => {
+    const { fetch } = stubFetch({
+      [commitUrl('sha-of-an-empty-commit')]: page({
+        parents: [{ sha: 'sha-of-its-parent' }],
+      }),
+    })
+
+    assert.deepEqual(
+      await fetchCommit({
+        ...REPO,
+        sha: 'sha-of-an-empty-commit',
+        fetch,
+        token: undefined,
+      }),
+      { parents: ['sha-of-its-parent'], files: [] },
+    )
+  })
+})
+
+describe('whether a tag has its GitHub Release', () => {
+  const asked = (response: Response) =>
+    releaseExists({
+      ...REPO,
+      tag: 'v1.2.3',
+      fetch: stubFetch({ [releaseByTagUrl('v1.2.3')]: response }).fetch,
+      token: undefined,
+    })
+
+  test('is yes when the release is there', async () => {
+    assert.equal(await asked(page({ id: 1, tag_name: 'v1.2.3' })), true)
+  })
+
+  test('is no on a 404, which is an answer rather than a failure', async () => {
+    assert.equal(await asked(notFound()), false)
+  })
+
+  test('is still a failure on any other error', async () => {
+    await assert.rejects(
+      asked(new Response('{}', { status: 500, statusText: 'Server Error' })),
+      /GET.*\/releases\/tags\/v1\.2\.3.*500/s,
     )
   })
 })

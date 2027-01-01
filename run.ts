@@ -10,17 +10,25 @@
 import { appendFileSync } from 'node:fs'
 import {
   createRelease,
+  fetchCommit,
   fetchReleaseInputs,
+  releaseExists,
   resolveToken,
   type FetchLike,
 } from './github.ts'
-import { decideRelease } from './main.ts'
+import { checkBuilt, placeBuilt } from './built.ts'
+import { decideRelease, interruptedRelease } from './main.ts'
 import {
   bumpVersion,
+  checkOutTag,
   exec as execCommand,
+  headCommit,
   publishPackage,
   pushRelease,
+  read as readCommand,
+  trackedFiles,
   type Exec,
+  type Read,
 } from './workspace.ts'
 
 /** What the action reports back to the workflow that called it. */
@@ -31,6 +39,10 @@ interface Outputs {
 }
 
 export type Env = Record<string, string | undefined>
+
+/** An action input, as the composite hands it over: an env var, or nothing. */
+const input = (name: string, env: Env) =>
+  env[`INPUT_${name.toUpperCase().replaceAll('-', '_')}`]?.trim()
 
 /**
  * A boolean action input, as the composite hands it over: the string `true` or
@@ -43,7 +55,7 @@ export type Env = Record<string, string | undefined>
  * saying so beats quietly treating it as false.
  */
 const booleanInput = (name: string, env: Env, fallback: boolean) => {
-  const value = env[`INPUT_${name.toUpperCase().replaceAll('-', '_')}`]?.trim()
+  const value = input(name, env)
 
   if (!value) {
     return fallback
@@ -56,6 +68,50 @@ const booleanInput = (name: string, env: Env, fallback: boolean) => {
   }
 
   return value === 'true'
+}
+
+/**
+ * The release job of a split release, if this run is one: what the build job
+ * made, checked against the checkout, and the commit that checkout is on.
+ *
+ * The checks come before anything else the run does, the API included. They
+ * cost nothing, and a workflow wired wrongly should say so on a week with
+ * nothing to release as well as on one with.
+ */
+const splitRelease = (
+  env: Env,
+  cwd: string,
+  publish: boolean,
+  shell: { read: Read; env: Env },
+) => {
+  const path = input('built', env)
+  const from = input('built-from', env)
+
+  if (!path && !from) {
+    return undefined
+  }
+
+  if (!path || !from) {
+    throw new Error(
+      'The `built` and `built-from` inputs go together: the path in the package that the build job fills, and the directory its artifact was downloaded to. Set both.',
+    )
+  }
+
+  if (!publish) {
+    throw new Error(
+      'The `built` and `built-from` inputs belong to a release that publishes. With `publish` false there is no package to put built files in.',
+    )
+  }
+
+  return {
+    built: checkBuilt({
+      path,
+      from,
+      checkout: cwd,
+      tracked: (path) => trackedFiles(path, shell),
+    }),
+    head: headCommit(shell),
+  }
 }
 
 /** The repo being released, as the runner names it: `owner/repo`. */
@@ -118,58 +174,117 @@ export const writeOutputs = ({ status, version }: Outputs, env: Env) => {
  * since its last release, decide what this week releases, and either preview
  * it or carry it out.
  *
- * `env`, `fetch`, `exec` and `log` are parameters rather than ambient globals
- * so the tests can drive the flow hermetically — no network, no token, no
- * runner, and nothing shelled out.
+ * A split release carries it out in the second of two jobs. The first builds
+ * and tests, and can run anything, because it holds no credentials. This one
+ * holds them, and so runs nothing the package brought: it takes the files the
+ * first built, puts them in its own checkout, and releases that with the
+ * package's scripts off.
+ *
+ * `env`, `fetch`, `exec`, `read`, `log` and `cwd` are parameters rather than
+ * ambient globals so the tests can drive the flow hermetically — no network,
+ * no token, no runner, and nothing shelled out.
  */
 export const run = async ({
   env,
   fetch = globalThis.fetch,
   exec = execCommand,
+  read = readCommand,
   log = console.log,
+  cwd = process.cwd(),
 }: {
   env: Env
   fetch?: FetchLike
   exec?: Exec
+  read?: Read
   log?: (message: string) => void
+  cwd?: string
 }): Promise<Outputs> => {
   const dryRun = booleanInput('dry-run', env, false)
   const publish = booleanInput('publish', env, true)
+  const shell = { exec, read, env }
+  const split = splitRelease(env, cwd, publish, shell)
   const { owner, repo } = resolveRepo(env)
   const token = resolveToken({ env })
+  const api = { owner, repo, fetch, token }
 
   log(`Deciding ${owner}/${repo}'s next release.`)
 
-  const decision = decideRelease(
-    await fetchReleaseInputs({
-      owner,
-      repo,
-      head: checkedOutCommit(env),
-      fetch,
-      token,
-    }),
-  )
+  const inputs = await fetchReleaseInputs({
+    ...api,
+    head: split?.head ?? checkedOutCommit(env),
+  })
+  const decision = decideRelease(inputs)
+  const [latest] = inputs.tags
 
-  if (decision.status === 'skipped') {
+  // Only a split release looks for an attempt to resume. Its release job can
+  // be rerun on its own, with what the build job already built.
+  const resumed =
+    split && latest && decision.status === 'skipped'
+      ? interruptedRelease({
+          tag: latest,
+          commit: await fetchCommit({ ...api, sha: latest.sha }),
+          head: split.head,
+        })
+      : undefined
+
+  const version = decision.status === 'released' ? decision.version : resumed
+
+  if (version === undefined) {
     log('Nothing to release: no merged pull requests since the last release.')
 
     return { status: 'skipped', version: '' }
   }
 
-  const { bump, version } = decision
+  const why =
+    decision.status === 'released'
+      ? `${decision.bump} bump`
+      : 'resuming an earlier attempt'
   const tag = `v${version}`
+  const release = { ...api, tag }
 
-  if (dryRun) {
-    log(`Dry run: would release ${version} (${bump} bump).`)
+  if (split) {
+    const { built } = split
+    const what = `${tag} (${why}) with the ${built.files.length} built files for \`${built.path}\``
+
+    if (dryRun) {
+      log(`Dry run: would release ${what}.`)
+
+      return { status: 'released', version }
+    }
+
+    log(`Releasing ${what}, running none of the package's scripts.`)
+
+    placeBuilt(built)
+
+    // A resumed release has its bump commit and tag on the remote already,
+    // which is what made it one. It is published from that commit, so that
+    // what npm records as the source of the version is what the tag names.
+    if (resumed === undefined) {
+      bumpVersion(version, shell, { scripts: false })
+      pushRelease(shell)
+    } else {
+      checkOutTag(tag, shell)
+    }
+
+    if (resumed === undefined || !(await releaseExists(release))) {
+      await createRelease(release)
+    }
+
+    // Last, as in a release made in one job. Had the earlier attempt
+    // published, there would have been nothing left for it to fail at.
+    publishPackage(shell, { scripts: false })
 
     return { status: 'released', version }
   }
 
-  const release = { owner, repo, tag, fetch, token }
-  const shell = { exec, env }
+  if (dryRun) {
+    log(`Dry run: would release ${version} (${why}).`)
+
+    return { status: 'released', version }
+  }
 
   if (publish) {
-    log(`Releasing ${tag} (${bump} bump).`)
+    log(`Releasing ${tag} (${why}).`)
 
     bumpVersion(version, shell)
     pushRelease(shell)
@@ -178,7 +293,7 @@ export const run = async ({
     await createRelease(release)
     publishPackage(shell)
   } else {
-    log(`Releasing ${tag} (${bump} bump), publishing disabled: tag only.`)
+    log(`Releasing ${tag} (${why}), publishing disabled: tag only.`)
 
     // Nothing was committed, so there is no tag yet — creating the release is
     // what makes one, on the commit this run checked out.

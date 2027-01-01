@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
 import { describe, test } from 'node:test'
-import { decideRelease, type PullRequest, type Tag } from './main.ts'
+import {
+  decideRelease,
+  interruptedRelease,
+  type PullRequest,
+  type Tag,
+} from './main.ts'
 
 /** A commit on the release commit's side of the latest tag. */
 const SINCE_LATEST_TAG = 'sha-since-latest-tag'
@@ -331,5 +336,79 @@ describe('the base version', () => {
       bump: 'patch',
       version: '0.0.1',
     })
+  })
+})
+
+describe('a release an earlier attempt already pushed', () => {
+  const HEAD = 'sha-of-the-checkout'
+  const BUMP = { parents: [HEAD], files: ['package.json', 'package-lock.json'] }
+
+  test('is recognised by its bump commit, sitting on the checkout', () => {
+    assert.equal(
+      interruptedRelease({ tag: tag('v1.3.0'), commit: BUMP, head: HEAD }),
+      '1.3.0',
+    )
+  })
+
+  test('is recognised in a repo with no lockfile to bump', () => {
+    assert.equal(
+      interruptedRelease({
+        tag: tag('v1.3.0'),
+        commit: { parents: [HEAD], files: ['package.json'] },
+        head: HEAD,
+      }),
+      '1.3.0',
+    )
+  })
+
+  test('is not a tag on the checkout itself, which is a finished release', () => {
+    assert.equal(
+      interruptedRelease({
+        tag: tag('v1.3.0'),
+        commit: { parents: ['sha-before-the-checkout'], files: ['main.ts'] },
+        head: HEAD,
+      }),
+      undefined,
+    )
+  })
+
+  test('is not a tag whose commit sits on some other commit', () => {
+    assert.equal(
+      interruptedRelease({
+        tag: tag('v1.3.0'),
+        commit: { ...BUMP, parents: ['sha-of-another-commit'] },
+        head: HEAD,
+      }),
+      undefined,
+    )
+  })
+
+  test('is not a tag whose commit changed more than the version', () => {
+    assert.equal(
+      interruptedRelease({
+        tag: tag('v1.3.0'),
+        commit: { ...BUMP, files: [...BUMP.files, 'src/index.ts'] },
+        head: HEAD,
+      }),
+      undefined,
+    )
+  })
+
+  test('is not a tag on a merge, whatever the merge touched', () => {
+    assert.equal(
+      interruptedRelease({
+        tag: tag('v1.3.0'),
+        commit: { ...BUMP, parents: [HEAD, 'sha-of-a-branch'] },
+        head: HEAD,
+      }),
+      undefined,
+    )
+  })
+
+  test('is not a tag spelled other than the way `npm version` spells one', () => {
+    assert.equal(
+      interruptedRelease({ tag: tag('1.3.0'), commit: BUMP, head: HEAD }),
+      undefined,
+    )
   })
 })

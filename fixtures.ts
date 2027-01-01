@@ -1,9 +1,14 @@
 /**
- * The fake GitHub the test suites run against. Every test that touches the API
- * layer builds its world from here, so nothing in the suite needs a network, a
- * token, or a mocking library.
+ * The fake GitHub the test suites run against, and the directories a split
+ * release reads. Every test that touches the API layer or the disk builds its
+ * world from here, so nothing in the suite needs a network, a token, or a
+ * mocking library.
  */
 
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import type { TestContext } from 'node:test'
 import type { FetchLike } from './github.ts'
 
 export const REPO = { owner: 'tanem', repo: 'release-action' }
@@ -16,6 +21,10 @@ export const RELEASES_URL =
   'https://api.github.com/repos/tanem/release-action/releases'
 export const compareUrl = (base: string, head: string) =>
   `https://api.github.com/repos/tanem/release-action/compare/${base}...${head}?per_page=100`
+export const commitUrl = (sha: string) =>
+  `https://api.github.com/repos/tanem/release-action/commits/${sha}`
+export const releaseByTagUrl = (tag: string) =>
+  `https://api.github.com/repos/tanem/release-action/releases/tags/${tag}`
 
 /** One page of a listing endpoint, linked to the next one if there is one. */
 export const page = (body: unknown, next?: string) =>
@@ -119,3 +128,38 @@ export const releaseCreated = () => ({
     headers: { 'content-type': 'application/json' },
   }),
 })
+
+/** A commit as the API describes one: its parents and the files it changed. */
+export const apiCommit = (parents: string[], files: string[]) =>
+  page({
+    sha: 'sha-of-the-commit',
+    parents: parents.map((sha) => ({ sha })),
+    files: files.map((filename) => ({ filename, status: 'modified' })),
+  })
+
+/** GitHub's answer to a release, or anything else, that is not there. */
+export const notFound = () =>
+  new Response('{"message":"Not Found"}', {
+    status: 404,
+    statusText: 'Not Found',
+  })
+
+/**
+ * A real directory holding the given files, removed when the test ends. A
+ * checkout and the files built for it are both read straight off the disk, so
+ * the tests give them a disk — a temporary one, which is all "hermetic" needs.
+ */
+export const directoryOf = (
+  t: TestContext,
+  files: Record<string, string | Buffer> = {},
+) => {
+  const root = mkdtempSync(join(tmpdir(), 'release-action-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+
+  for (const [path, body] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true })
+    writeFileSync(join(root, path), body)
+  }
+
+  return root
+}
