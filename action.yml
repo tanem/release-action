@@ -50,7 +50,7 @@ runs:
     # needs. Exact, so that a new npm arrives in a pull request rather than with
     # a new runner image. Written out, because `node-version-file` would read
     # the calling repo's `.nvmrc`.
-    - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: '26.15.1'
         # No install happens after this step, so a restored cache could only
