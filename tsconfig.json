@@ -1,6 +1,6 @@
 {
   "compilerOptions": {
-    // Node 24 runs TypeScript directly by stripping types. Nothing is ever
+    // Node runs TypeScript directly by stripping types. Nothing is ever
     // emitted, so tsc's only job here is to check what Node will run.
     "noEmit": true,
     "allowImportingTsExtensions": true,
