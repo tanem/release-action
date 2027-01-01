@@ -19,6 +19,20 @@ inputs:
       to publish set this to false and get the tag and GitHub Release only,
       with no version-bump commit.
     default: 'true'
+  built:
+    description: >-
+      For a release split across two jobs: the path in the package that the
+      build job fills, such as `dist`. Set it with `built-from` in the release
+      job, which then installs and builds nothing: the files are copied into
+      the checkout and the package is released with its scripts off. The path
+      must be one the repo does not track and the checkout does not have.
+    default: ''
+  built-from:
+    description: >-
+      The directory the build job's artifact was downloaded to, holding the
+      files for `built`. It must be outside the checkout and hold only regular
+      files: a link or a special file is refused.
+    default: ''
 
 outputs:
   version:
@@ -37,6 +51,10 @@ runs:
     - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
       with:
         node-version: '24'
+        # No install happens after this step, so a restored cache could only
+        # ever be somebody else's input: in a split release it would have been
+        # written by the job that is not trusted with credentials.
+        package-manager-cache: false
     - id: release
       shell: bash
       run: node "$GITHUB_ACTION_PATH/run.ts"
@@ -46,3 +64,5 @@ runs:
         GH_TOKEN: ${{ inputs.token }}
         INPUT_DRY_RUN: ${{ inputs['dry-run'] }}
         INPUT_PUBLISH: ${{ inputs.publish }}
+        INPUT_BUILT: ${{ inputs.built }}
+        INPUT_BUILT_FROM: ${{ inputs['built-from'] }}

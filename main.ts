@@ -198,3 +198,58 @@ export const decideRelease = ({
     version: increment(latest?.version ?? [0, 0, 0], bump),
   }
 }
+
+/**
+ * A commit, as much of one as it takes to recognise the version bump a release
+ * makes: what it was committed on top of, and which files it touched.
+ */
+export interface Commit {
+  parents: string[]
+  files: string[]
+}
+
+/** The files `npm version` rewrites, and so all a bump commit can touch. */
+const VERSION_FILES: ReadonlySet<string> = new Set([
+  'package.json',
+  'package-lock.json',
+  'npm-shrinkwrap.json',
+])
+
+/** A tag as `npm version` names one. Looser spellings are not this action's. */
+const BUMP_TAG = /^v(\d+\.\d+\.\d+)$/
+
+/**
+ * The version of a release that an earlier attempt of this same run got as far
+ * as pushing, or nothing.
+ *
+ * A release pushes its bump commit and tag before it publishes, because a
+ * published version with no tag behind it is the one outcome that cannot be
+ * repaired. So a run that fails in between leaves the tag behind, and a rerun
+ * — checked out, like the first attempt, on the commit before the bump — finds
+ * the latest release already holding every merged pull request. Read as
+ * "nothing to release", that goes green with the version never published.
+ *
+ * It is recognised by shape rather than remembered: `tag` is the latest
+ * release tag and `commit` the commit it points at, which must sit directly on
+ * `head`, the commit this run checked out, and touch nothing but the files a
+ * version bump rewrites. A tag on any other commit is somebody else's release,
+ * and publishing this run's package under its version would break the one
+ * promise a release makes: that the tag is the source of what was published.
+ */
+export const interruptedRelease = ({
+  tag,
+  commit,
+  head,
+}: {
+  tag: Tag
+  commit: Commit
+  head: string
+}) => {
+  const isBumpOnHead =
+    commit.parents.length === 1 &&
+    commit.parents[0] === head &&
+    commit.files.includes('package.json') &&
+    commit.files.every((file) => VERSION_FILES.has(file))
+
+  return isBumpOnHead ? BUMP_TAG.exec(tag.name)?.[1] : undefined
+}

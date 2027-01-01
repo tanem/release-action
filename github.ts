@@ -7,7 +7,12 @@
  */
 
 import { execFileSync } from 'node:child_process'
-import { highestReleaseTag, type PullRequest, type Tag } from './main.ts'
+import {
+  highestReleaseTag,
+  type Commit,
+  type PullRequest,
+  type Tag,
+} from './main.ts'
 
 /**
  * The seam the tests inject for every HTTP call. Narrower than
@@ -46,6 +51,12 @@ interface ApiComparison {
   commits: { sha: string }[]
 }
 
+interface ApiCommit {
+  parents: { sha: string }[]
+  /** The files the commit changed. Absent on a commit that changed none. */
+  files?: { filename: string }[]
+}
+
 /**
  * A request against the API, authenticated if there is a token to authenticate
  * with. Bound to its `fetch` and token once so that neither has to be threaded
@@ -53,15 +64,19 @@ interface ApiComparison {
  *
  * Omitting `write` makes it a GET with no body, which is what every read below
  * is — and what the tests assert a dry run stays limited to.
+ *
+ * `expected` names one failing status that is an answer rather than a failure,
+ * for the question a 404 answers: whether something exists.
  */
 type Request = (
   url: string,
   write?: { method: string; body: string },
+  expected?: number,
 ) => Promise<Response>
 
 const requester =
   (fetch: FetchLike, token: string | undefined): Request =>
-  async (url, write) => {
+  async (url, write, expected) => {
     const response = await fetch(url, {
       headers: {
         accept: 'application/vnd.github+json',
@@ -73,7 +88,7 @@ const requester =
       ...write,
     })
 
-    if (!response.ok) {
+    if (!response.ok && response.status !== expected) {
       throw new Error(
         `GitHub API request failed: ${write?.method ?? 'GET'} ${url} → ${response.status} ${response.statusText}\n${await response.text()}`,
       )
@@ -315,6 +330,61 @@ export const createRelease = async ({
       ...(commitish ? { target_commitish: commitish } : {}),
     }),
   })
+}
+
+/**
+ * The commit a tag points at, as much of it as `interruptedRelease` reads.
+ *
+ * A commit that changed more files than one page holds is listed in part. That
+ * needs no walk: a version bump changes three files at most, so a first page
+ * that is full has already said this is not one.
+ */
+export const fetchCommit = async ({
+  owner,
+  repo,
+  sha,
+  fetch = globalThis.fetch,
+  token,
+}: Repo & {
+  sha: string
+  fetch?: FetchLike
+  token: string | undefined
+}): Promise<Commit> => {
+  const response = await requester(
+    fetch,
+    token,
+  )(`${API}/repos/${owner}/${repo}/commits/${sha}`)
+  const { parents, files = [] } = (await response.json()) as ApiCommit
+
+  return {
+    parents: parents.map(({ sha }) => sha),
+    files: files.map(({ filename }) => filename),
+  }
+}
+
+/**
+ * Whether a tag already has its GitHub Release. Asked only when a release is
+ * being resumed, where the earlier attempt may or may not have got that far
+ * and creating it a second time is an error.
+ */
+export const releaseExists = async ({
+  owner,
+  repo,
+  tag,
+  fetch = globalThis.fetch,
+  token,
+}: Repo & {
+  tag: string
+  fetch?: FetchLike
+  token: string | undefined
+}) => {
+  const response = await requester(fetch, token)(
+    `${API}/repos/${owner}/${repo}/releases/tags/${tag}`,
+    undefined,
+    404,
+  )
+
+  return response.ok
 }
 
 /**
