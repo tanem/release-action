@@ -50,7 +50,7 @@ runs:
     # here rather than left to the calling repo's own version.
     - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
       with:
-        node-version: '24'
+        node-version: '26'
         # No install happens after this step, so a restored cache could only
         # ever be somebody else's input: in a split release it would have been
         # written by the job that is not trusted with credentials.
